@@ -1,38 +1,45 @@
-# Minimal Envoy bootstrap that wires the Go HTTP JSON stats sink dynamic module.
-#
-# Before running:
-#   1. `make build` in this directory to produce build/libenvoy_http_stats_sink.{so,dylib}
-#   2. Export the module search path so Envoy can dlopen it:
-#        export ENVOY_DYNAMIC_MODULES_SEARCH_PATH=$PWD/build
-#   3. Point `url` below at any HTTP endpoint that accepts POST+JSON (e.g. a
-#      local httpbin: `docker run -p 8080:80 kennethreitz/httpbin`, then use
-#      http://127.0.0.1:8080/post).
+node:
+  id: "test-proxy-01"
+  cluster: "test-cluster"
+  metadata:
+    datacenter: "us-east-1"
+    superpod: "sp-alpha"
+    pod: "pod-42"
 
 admin:
   address:
     socket_address:
-      address: 127.0.0.1
+      address: 0.0.0.0
       port_value: 9901
 
-stats_flush_interval: 5s
+stats_flush_interval: 10s
 
 stats_sinks:
   - name: envoy.stat_sinks.dynamic_modules
     typed_config:
       "@type": type.googleapis.com/envoy.extensions.stat_sinks.dynamic_modules.v3.DynamicModuleStatsSink
+      # Shared-object level configuration. Using the explicit `module.local.filename`
+      # path instead of the name-based search. When both are set, `module` wins.
       dynamic_module_config:
-        # Resolved to ${ENVOY_DYNAMIC_MODULES_SEARCH_PATH}/libenvoy_http_stats_sink.{so,dylib}
         name: envoy_http_stats_sink
-        # Keep the Go runtime loaded across config reloads; required because
-        # the Go runtime is not safe to re-init after dlclose.
+        module:
+          local:
+            filename: /workspaces/envoy/libenvoy_http_stats_sink.linux.so
+        # Keep the .so resident across config reloads. REQUIRED for Go modules
+        # (the Go runtime cannot survive dlclose); harmless for C/Rust.
         do_not_close: true
-      # Selects the factory registered in http_sink.go via
-      # RegisterStatSinkConfigFactories.
+        # Go runtimes often need RTLD_GLOBAL so their runtime symbols are visible.
+        load_globally: true
+      # Which sink implementation inside the module to select. The module's
+      # on_stat_sink_config_new hook receives this string and decides which
+      # in-module implementation to instantiate.
       sink_name: http_json
+      # Module-specific configuration. `Struct` values are JSON-serialized
+      # before being passed to the module.
       sink_config:
         "@type": type.googleapis.com/google.protobuf.Struct
         value:
-          url: "http://127.0.0.1:18080/post"
+          url: "http://192.168.65.254:18080/post"
           prefix: "envoy."
           timeout_ms: 2000
           include_histograms: false
@@ -53,6 +60,7 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: ingress_http
+                codec_type: AUTO
                 route_config:
                   name: local_route
                   virtual_hosts:
@@ -62,22 +70,23 @@ static_resources:
                         - match:
                             prefix: "/"
                           route:
-                            cluster: upstream_service
+                            cluster: local_service
                 http_filters:
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 
   clusters:
-    - name: upstream_service
+    - name: local_service
+      connect_timeout: 0.25s
       type: STATIC
-      connect_timeout: 1s
+      lb_policy: ROUND_ROBIN
       load_assignment:
-        cluster_name: upstream_service
+        cluster_name: local_service
         endpoints:
           - lb_endpoints:
               - endpoint:
                   address:
                     socket_address:
-                      address: 127.0.0.1
+                      address: 192.168.65.254     # Docker Desktop host gateway (IPv4)
                       port_value: 18081
