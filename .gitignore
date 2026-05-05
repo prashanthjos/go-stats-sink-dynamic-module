@@ -1,0 +1,18 @@
+# Build artifacts
+build/
+
+# Go
+*.so
+*.dylib
+*.dll
+*.exe
+*.test
+*.out
+
+# Editors
+.vscode/
+.cursor/
+.idea/
+
+# macOS
+.DS_Store
